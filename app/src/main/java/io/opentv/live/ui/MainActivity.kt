@@ -1,6 +1,7 @@
 package io.opentv.live.ui
 
 import android.animation.ValueAnimator
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -35,6 +36,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navItems: List<LinearLayout>
     /** 顶部导航游标的滑动动画，连续切换时先取消上一段 */
     private var cursorAnim: ValueAnimator? = null
+    /** 用户是否正在顶部页签之间左右浏览 */
+    private var navBrowsing = false
 
     private lateinit var channelView: ChannelListView
     private lateinit var epgView: EpgView
@@ -66,6 +69,8 @@ class MainActivity : AppCompatActivity() {
             onPlay = { openPlayer(it) }
             onRefreshRequest = { refreshAll(manual = true) }
             onOpenSources = { switchTab(TAB_SOURCES) }
+            // 用户正在顶部页签间移动时，禁止列表刷新把焦点抢下去
+            canStealFocus = { !navBrowsing }
         }
         epgView = EpgView(this).apply {
             onPlay = { openPlayer(it) }
@@ -151,7 +156,10 @@ class MainActivity : AppCompatActivity() {
             item.setOnClickListener { switchTab(tabs[index]) }
             // 焦点（光标）移到哪一项就直接切到对应页面，不需要再按确定键
             item.setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus) switchTab(tabs[index], fromNav = true)
+                if (hasFocus) {
+                    navBrowsing = true
+                    switchTab(tabs[index], fromNav = true)
+                }
             }
         }
     }
@@ -230,6 +238,25 @@ class MainActivity : AppCompatActivity() {
      * 网格内不拦截，保持「卡片 → 头部按钮 → 胶囊」的逐级上移。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 页签之间左右移动由这里接管：系统的焦点搜索会在某些页面上
+        // 把焦点甩到下方内容区，导致只是换个页签却跳到频道卡片上
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val navIndex = navItems.indexOfFirst { it.hasFocus() }
+            if (navIndex >= 0) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        navItems.getOrNull(navIndex - 1)?.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        navItems.getOrNull(navIndex + 1)?.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER -> navBrowsing = false
+                }
+            }
+        }
         val onChannelPage = currentTab == TAB_CHANNELS || currentTab == TAB_FAVORITES
         if (event.action == KeyEvent.ACTION_DOWN &&
             event.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
@@ -250,7 +277,22 @@ class MainActivity : AppCompatActivity() {
             closeSources()
             return
         }
-        super.onBackPressed()
+        // 第一次返回：焦点收回顶部页签，避免误触直接退出
+        if (navItems.none { it.hasFocus() }) {
+            navItems.getOrNull(currentTab - 1)?.requestFocus()
+            return
+        }
+        // 焦点已在页签上，再按一次才询问是否退出
+        showExitConfirm()
+    }
+
+    private fun showExitConfirm() {
+        AlertDialog.Builder(this, R.style.Theme_FreeTV_Dialog)
+            .setTitle("退出 Bolt IPTV")
+            .setMessage("确定要退出吗？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("退出") { _, _ -> finish() }
+            .show()
     }
 
     private fun closeSources() {

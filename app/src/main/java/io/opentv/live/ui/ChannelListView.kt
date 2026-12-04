@@ -48,6 +48,8 @@ class ChannelListView(context: Context) : LinearLayout(context) {
     private var selectedKey = KEY_ALL
     private var favoritesOnly = false
     private var autoFocusDone = false
+    /** 外部授权：刷新时是否允许把焦点从别处收回列表（用户在页签间浏览时为 false） */
+    var canStealFocus: () -> Boolean = { true }
     private var visibleChannels: List<Channel> = emptyList()
     private var gridSpan = 1
     /** 已经生效的排版，用于避免重复重建 LayoutManager */
@@ -220,8 +222,7 @@ class ChannelListView(context: Context) : LinearLayout(context) {
         super.onDetachedFromWindow()
     }
 
-    private fun focusFirstChannel(retry: Int = 3) {
-        val lm = channelList.layoutManager as? LinearLayoutManager ?: return
+    private fun focusFirstChannel(retry: Int = 3) {        val lm = channelList.layoutManager as? LinearLayoutManager ?: return
         lm.scrollToPosition(0)
         channelList.post {
             val target = lm.findViewByPosition(0) ?: channelList.getChildAt(0)
@@ -277,7 +278,11 @@ class ChannelListView(context: Context) : LinearLayout(context) {
                 val currentLm = channelList.layoutManager as? LinearLayoutManager ?: return@post
                 currentLm.scrollToPositionWithOffset(savedFirst, savedOffset)
                 channelList.post {
-                    channelList.findViewHolderForAdapterPosition(savedFirst)?.itemView?.requestFocus()
+                    // 只有焦点本来就在列表里，或者用户没有在页签间浏览时才回收焦点；
+                    // 否则刷新会把焦点从顶部页签抢到卡片上
+                    if (channelList.hasFocus() || canStealFocus()) {
+                        channelList.findViewHolderForAdapterPosition(savedFirst)?.itemView?.requestFocus()
+                    }
                 }
             }
         }
@@ -319,7 +324,7 @@ class ChannelListView(context: Context) : LinearLayout(context) {
 
         channelList.post { enqueueVisiblePreviews() }
 
-        // 首次拿到频道后把焦点落到第一张卡片，避免启动时停在搜索框并弹出键盘
+        // 首次拿到频道后把焦点落到第一张卡片，避免启动时停在头部按钮上
         if (!autoFocusDone && list.isNotEmpty()) {
             autoFocusDone = true
             channelList.post { focusFirstChannel() }
