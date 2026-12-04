@@ -39,8 +39,8 @@ android {
         applicationId = "io.opentv.live"
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     signingConfigs {
@@ -91,7 +91,10 @@ dependencies {
     implementation("androidx.media3:media3-datasource:1.4.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // JLayer：纯 Java 的 MPEG Layer I/II/III 解码器，用于补齐系统缺失的 MP2 软解
-    implementation("com.googlecode.soundlibs:jlayer:1.0.1.4")
+    // 它把 junit 3.8.2 声明为编译依赖，会连同测试图片一起打进 APK，这里排除
+    implementation("com.googlecode.soundlibs:jlayer:1.0.1.4") {
+        exclude(group = "junit", module = "junit")
+    }
     // 二维码生成：扫码添加播放源时在电视上展示局域网地址
     implementation("com.google.zxing:core:3.5.3")
 }

@@ -19,8 +19,10 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import io.opentv.live.App
 import io.opentv.live.R
 import io.opentv.live.data.Channel
+import io.opentv.live.data.ChannelRepository
 import io.opentv.live.data.Prefs
 
 /**
@@ -164,6 +166,10 @@ class PreviewCapturer(
             DefaultRenderersFactory(activity).setEnableDecoderFallback(true)
         ).build()
         exo.volume = 0f
+        // 抓帧只要画面，关掉音频轨道解码，省 CPU 也避免占用音频输出
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
+            .build()
         exo.addListener(listener)
         view.player = exo
 
@@ -177,8 +183,19 @@ class PreviewCapturer(
         val url = channel.url.trim()
         if (url.isEmpty()) return null
         if (url.startsWith("rtp://") || url.startsWith("udp://") || url.startsWith("rtsp://")) return null
+        // 预览也要带上源的鉴权信息，否则需要 Referer/自定义头的源抓不到画面
+        val source = App.get().channels.sources.firstOrNull { it.id == channel.sourceId }
+        val headers = HashMap<String, String>()
+        val referer = source?.referer?.takeIf { it.isNotBlank() }
+            ?: App.get().prefs.defaultReferer.takeIf { it.isNotBlank() }
+        referer?.let { headers["Referer"] = it }
+        ChannelRepository.parseHeaders(source?.headers.orEmpty()).forEach { (k, v) -> headers[k] = v }
+        val ua = source?.userAgent?.takeIf { it.isNotBlank() }
+            ?: App.get().prefs.defaultUserAgent.takeIf { it.isNotBlank() }
+            ?: Prefs.DEFAULT_UA
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(Prefs.DEFAULT_UA)
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(headers)
             .setConnectTimeoutMs(6000)
             .setReadTimeoutMs(6000)
             .setAllowCrossProtocolRedirects(true)

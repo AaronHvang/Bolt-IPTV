@@ -3,13 +3,17 @@ package io.opentv.live.data
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 /**
  * 播放源仓库：负责订阅源的增删改、拉取、解析、本地缓存与合并后的频道列表。
@@ -157,6 +161,8 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             val updated = ArrayList<Source>()
 
             sources.forEachIndexed { index, src ->
+                // 用户重新刷新时旧任务会被取消：中途退出不要继续拉取和写缓存
+                coroutineContext.ensureActive()
                 if (!src.enabled) {
                     // 未启用但已有缓存时仍然展示旧数据
                     readSourceCache(src.id)?.let { merged.addAll(it) }
@@ -191,6 +197,8 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
                 }
             }
 
+            // 任务被取消时不要写回半成品结果
+            coroutineContext.ensureActive()
             sources = updated
             saveSources()
             if (epgUrl.isNotBlank() && prefs.epgUrl.isBlank()) prefs.epgUrl = epgUrl
@@ -225,12 +233,16 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
     private fun readSourceText(src: Source): String {
         val raw = src.url.trim()
         if (raw.startsWith("content://")) {
-            return context.contentResolver.openInputStream(Uri.parse(raw))?.bufferedReader()
-                ?.use { it.readText() } ?: throw IllegalException("无法读取本地文件")
+            return context.contentResolver.openInputStream(Uri.parse(raw))?.use { readLimited(it) }
+                ?: throw IllegalException("无法读取本地文件")
         }
         if (raw.startsWith("/") || raw.startsWith("file://")) {
             val path = raw.removePrefix("file://")
-            return File(path).readText()
+            val file = File(path)
+            if (file.length() > MAX_PLAYLIST_BYTES) {
+                throw IllegalException("播放列表超过 ${MAX_PLAYLIST_BYTES / 1024 / 1024}MB 上限")
+            }
+            return file.bufferedReader().use { it.readText() }
         }
         return httpGet(raw, src.userAgent, src.referer, src.headers)
     }
@@ -241,17 +253,36 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
             readTimeout = 25000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", userAgent.ifBlank { prefs.defaultUserAgent })
-            if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+            // 源级 Referer 优先，没有就用设置里的全局 Referer
+            val ref = referer.ifBlank { prefs.defaultReferer }
+            if (ref.isNotBlank()) setRequestProperty("Referer", ref)
             setRequestProperty("Accept", "*/*")
             parseHeaders(headers).forEach { (k, v) -> setRequestProperty(k, v) }
         }
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalException("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            return conn.inputStream.use { readLimited(it) }
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** 有上限地读取文本，避免异常的大文件把内存打满 */
+    private fun readLimited(input: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > MAX_PLAYLIST_BYTES) {
+                throw IllegalException("播放列表超过 ${MAX_PLAYLIST_BYTES / 1024 / 1024}MB 上限")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toString("UTF-8")
     }
 
     private fun writeSourceCache(id: String, text: String) {
@@ -313,7 +344,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
                     .put("referer", s.referer)
                     .put("headers", s.headers)
                     .put("enabled", s.enabled)
-                    .put("autoUpdate", s.autoUpdate)
                     .put("channelCount", s.channelCount)
                     .put("lastUpdate", s.lastUpdate)
                     .put("lastError", s.lastError)
@@ -338,7 +368,6 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
                     referer = o.optString("referer"),
                     headers = o.optString("headers"),
                     enabled = o.optBoolean("enabled", true),
-                    autoUpdate = o.optBoolean("autoUpdate", true),
                     channelCount = o.optInt("channelCount"),
                     lastUpdate = o.optLong("lastUpdate"),
                     lastError = o.optString("lastError")
@@ -350,6 +379,9 @@ class ChannelRepository(private val context: Context, private val prefs: Prefs) 
 
     companion object {
         const val GROUP_ALL = "全部频道"
+
+        /** 单个播放列表最大字节数，防止异常源打满内存 */
+        private const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
 
         /** 老版本内置演示源的固定 id，仅用于升级时清理 */
         private const val LEGACY_BUILTIN_ID = "builtin"

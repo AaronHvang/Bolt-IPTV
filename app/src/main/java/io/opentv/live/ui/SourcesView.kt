@@ -117,12 +117,13 @@ class SourcesView(context: Context) : LinearLayout(context) {
         }
 
         box.addView(ImageView(context).apply {
-            setImageBitmap(QrCode.render(primaryAddress, qrSize))
+            // 二维码里带一次性令牌，直接访问裸地址会被服务端拒绝
+            setImageBitmap(QrCode.render(server.qrUrl, qrSize))
             scaleType = ImageView.ScaleType.FIT_CENTER
         }, LinearLayout.LayoutParams(qrSize, qrSize))
 
         box.addView(TextView(context).apply {
-            text = primaryAddress
+            text = server.qrUrl
             textSize = 15f
             gravity = android.view.Gravity.CENTER
             setTextColor(0xFF171A1F.toInt())
@@ -135,7 +136,7 @@ class SourcesView(context: Context) : LinearLayout(context) {
         if (addresses.size > 1) {
             box.addView(TextView(context).apply {
                 text = "扫码无法打开时，可在手机浏览器尝试：\n" +
-                    addresses.drop(1).joinToString("\n")
+                    server.accessUrls.drop(1).joinToString("\n")
                 textSize = 12f
                 gravity = android.view.Gravity.CENTER
                 setTextColor(0xFF6B7280.toInt())
@@ -285,7 +286,6 @@ class SourcesView(context: Context) : LinearLayout(context) {
                     referer = refererInput.text.toString().trim(),
                     headers = headersInput.text.toString().trim(),
                     enabled = existing?.enabled ?: true,
-                    autoUpdate = existing?.autoUpdate ?: true,
                     lastUpdate = existing?.lastUpdate ?: 0L,
                     lastError = ""
                 )

@@ -10,7 +10,8 @@ object M3uParser {
 
     data class Result(val channels: List<Channel>, val epgUrl: String?)
 
-    private val attrRegex = Regex("""([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"""")
+    /** 一次扫描同时支持带引号与无引号属性；引号内的逗号/等号不会误判 */
+    private val attrRegex = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^\s,"]+))""")
     private val sdRegex = Regex("""(?:^|[^A-Z0-9])(SD|480[PI]|576[PI])(?:$|[^A-Z0-9])""")
 
     fun parse(raw: String, sourceId: String): Result {
@@ -92,8 +93,8 @@ object M3uParser {
 
     private fun parseExtInf(line: String): Pending {
         val attrs = parseAttrs(line)
-        // 频道名称在第一个逗号之后（属性里不会有逗号）
-        val name = line.substringAfter(',', "").trim()
+        // 频道名在第一个「引号外」的逗号之后：属性值里可能自带逗号（如 group-title="电影,电视剧"）
+        val name = nameAfterComma(line)
         return Pending(
             name = name,
             tvgId = attrs["tvg-id"].orEmpty(),
@@ -103,10 +104,23 @@ object M3uParser {
         )
     }
 
+    /** 跳过引号内的逗号，返回第一个引号外逗号之后的文本 */
+    private fun nameAfterComma(line: String): String {
+        var inQuote = false
+        for (i in line.indices) {
+            when (line[i]) {
+                '"' -> inQuote = !inQuote
+                ',' -> if (!inQuote) return line.substring(i + 1).trim()
+            }
+        }
+        return ""
+    }
+
     private fun parseAttrs(line: String): Map<String, String> {
         val map = HashMap<String, String>()
         for (m in attrRegex.findAll(line)) {
-            map[m.groupValues[1].lowercase(Locale.ROOT)] = m.groupValues[2].trim()
+            val value = m.groupValues[2].ifEmpty { m.groupValues[3] }.trim()
+            map[m.groupValues[1].lowercase(Locale.ROOT)] = value
         }
         return map
     }

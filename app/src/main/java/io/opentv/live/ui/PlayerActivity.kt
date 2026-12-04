@@ -94,6 +94,12 @@ class PlayerActivity : AppCompatActivity() {
     private enum class TuneReason { USER_SWITCH, STARTUP, ERROR_RETRY }
     private var tuneReason = TuneReason.STARTUP
     private var retryCount = 0
+    /** 自动重连已排队，避免连续报错时叠加多次 tune() */
+    private var retryScheduled = false
+    /** 用户主动暂停（遥控器播放/暂停键），区别于退到后台的系统暂停 */
+    private var userPaused = false
+    /** 因退到后台而暂停，回到前台时需要恢复 */
+    private var pausedBySystem = false
     private var digits = StringBuilder()
     private var aspectIndex = 0
     /** 确认键按下后焦点会移到侧栏或按钮区，抬键不能再点击新焦点 */
@@ -104,6 +110,14 @@ class PlayerActivity : AppCompatActivity() {
     private var spareChannelId: String? = null
 
     private val preloadTask = Runnable { startPreload() }
+
+    /** 自动重连任务：同一条流连续出错时只排队一次 */
+    private val retryTask = Runnable {
+        retryScheduled = false
+        current?.let { tune(it, false, TuneReason.ERROR_RETRY) }
+    }
+
+    private val MAX_RETRY = 2
 
     /** 挂在当前活动播放器上；换台接管时要在新旧播放器间转移 */
     private val playerListener = object : Player.Listener {
@@ -149,8 +163,15 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 Player.STATE_ENDED -> {
                     hideLoading()
-                    showToast("直播信号已断开，正在重连…")
-                    handler.postDelayed({ current?.let { tune(it, false, TuneReason.ERROR_RETRY) } }, 1500)
+                    if (!retryScheduled && retryCount < MAX_RETRY) {
+                        retryCount++
+                        showToast("直播信号已断开，正在重连…（$retryCount/$MAX_RETRY）")
+                        scheduleRetry(1500)
+                    } else if (!retryScheduled) {
+                        showToast("多次重连失败，请切换频道或检查网络")
+                        errorText.text = "信号中断，已停止自动重连"
+                        errorText.visibility = View.VISIBLE
+                    }
                 }
             }
         }
@@ -167,10 +188,11 @@ class PlayerActivity : AppCompatActivity() {
 
         override fun onPlayerError(error: PlaybackException) {
             hideLoading()
-            if (retryCount < 2) {
+            if (retryScheduled) return
+            if (retryCount < MAX_RETRY) {
                 retryCount++
-                showToast("连接中断，正在重试（$retryCount/2）")
-                handler.postDelayed({ current?.let { tune(it, false, TuneReason.ERROR_RETRY) } }, 1200)
+                showToast("连接中断，正在重试（$retryCount/$MAX_RETRY）")
+                scheduleRetry(1200)
             } else {
                 showError(error)
             }
@@ -297,6 +319,12 @@ class PlayerActivity : AppCompatActivity() {
         return ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .build()
+            .apply {
+                // 备机只预热画面，不解码音频；接管成主播放器时会在 promoteSpare 里恢复
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build()
+            }
     }
 
     /** 按频道构造媒体源；组播原始地址等不支持的返回 null */
@@ -332,7 +360,13 @@ class PlayerActivity : AppCompatActivity() {
         tuneReason = reason
         current = channel
         prefs.lastChannelId = channel.id
-        retryCount = 0
+        // 只有非重试场景才清空计数：否则 tune() 会把 ERROR_RETRY 的自增抹掉，形成无限重连
+        if (reason != TuneReason.ERROR_RETRY) {
+            retryCount = 0
+            retryScheduled = false
+            handler.removeCallbacks(retryTask)
+        }
+        userPaused = false
         errorText.visibility = View.GONE
         digits.setLength(0)
         handler.removeCallbacks(preloadTask)
@@ -398,12 +432,21 @@ class PlayerActivity : AppCompatActivity() {
         // 旧播放器留作下一轮的备机，避免反复创建/销毁
         spare = old
         spareChannelId = null
+        // 备机预热时禁用了音频解码；接管前恢复，并继承用户在当前播放器上选的音轨
+        warm.trackSelectionParameters = old.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build()
         player = warm
+        // 降级为备机的旧播放器同样不要再解码音频
+        old.trackSelectionParameters = old.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+            .build()
         warm.volume = 1f
         warm.addListener(playerListener)
         playerView.player = warm
         warm.playWhenReady = true
         warmTune = true
+        userPaused = false
         tuneStartMs = android.os.SystemClock.elapsedRealtime()
         // 备机已处于 READY，不会再回调 STATE_READY，这里的界面状态要自己收尾
         hideLoading()
@@ -412,6 +455,14 @@ class PlayerActivity : AppCompatActivity() {
         // 接管后立刻预热下一个，不等 STATE_READY 延迟
         startPreload()
         return true
+    }
+
+    /** 排队一次重连；已有排队中的任务时不叠加 */
+    private fun scheduleRetry(delayMs: Long) {
+        if (retryScheduled) return
+        retryScheduled = true
+        handler.removeCallbacks(retryTask)
+        handler.postDelayed(retryTask, delayMs)
     }
 
     /** 根据设置安排下一次预热；关闭时同时释放已有备机 */
@@ -921,7 +972,6 @@ class PlayerActivity : AppCompatActivity() {
         val buffered = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0)
         sb.append("\n缓冲　").append(buffered).append(" ms\n")
         sb.append("播放器　Media3 / ExoPlayer\n")
-        sb.append("解码策略　").append(if (prefs.hardwareFirst) "硬解优先，失败回落" else "默认").append('\n')
         sb.append("应用版本　").append(io.opentv.live.BuildConfig.VERSION_NAME)
 
         val tv = TextView(this).apply {
@@ -1075,7 +1125,14 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (player.isPlaying) player.pause() else player.play()
+                    if (player.isPlaying) {
+                        userPaused = true
+                        player.pause()
+                    } else {
+                        userPaused = false
+                        pausedBySystem = false
+                        player.play()
+                    }
                     showToast(if (player.isPlaying) "继续播放" else "已暂停")
                     return true
                 }
@@ -1143,10 +1200,18 @@ class PlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!prefs.preloadNext) clearSpare()
+        // 只是被系统暂停（切后台、来电）时恢复播放；用户主动暂停的不动
+        if (pausedBySystem && !userPaused) {
+            player.play()
+            pausedBySystem = false
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        // 用 playWhenReady 而不是 isPlaying：缓冲阶段 isPlaying=false，
+        // 若此时切后台，回来会误判为"用户暂停"而不再恢复
+        pausedBySystem = player.playWhenReady && !userPaused
         player.pause()
     }
 

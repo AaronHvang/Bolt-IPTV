@@ -109,6 +109,7 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
 
         return@withContext try {
             val stream = open(url)?.let { maybeGzip(url, it) }
+                ?.let { LimitedInputStream(it, MAX_EPG_BYTES) }
             if (stream == null) {
                 lastError = "无法打开节目单"
                 false
@@ -154,10 +155,41 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
         return conn.inputStream
     }
 
-    /** 兼容 .gz 节目单：按地址后缀或文件头判断，必要时包一层 GZIPInputStream */
+    /** 兼容 .gz 节目单：按文件头 1F 8B 判断，地址后缀或重定向都不影响 */
     private fun maybeGzip(url: String, stream: java.io.InputStream): java.io.InputStream {
-        if (url.lowercase().endsWith(".gz")) return GZIPInputStream(stream)
-        return stream
+        val pb = java.io.PushbackInputStream(stream, 2)
+        val head = ByteArray(2)
+        val n = pb.read(head, 0, 2)
+        if (n > 0) pb.unread(head, 0, n)
+        val gzip = n == 2 && head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()
+        return if (gzip) GZIPInputStream(pb) else pb
+    }
+
+    /** 累计读取超过上限时直接抛错，交给 refresh() 统一提示解析失败 */
+    private class LimitedInputStream(
+        input: java.io.InputStream,
+        private val max: Long
+    ) : java.io.FilterInputStream(input) {
+
+        private var total = 0L
+
+        private fun count(n: Int) {
+            if (n <= 0) return
+            total += n
+            if (total > max) throw java.io.IOException("节目单超过 ${max / 1024 / 1024}MB 上限")
+        }
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) count(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            count(n)
+            return n
+        }
     }
 
     private data class Parsed(
@@ -210,7 +242,10 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
                     if (txt.isEmpty()) {
                         // 忽略空白
                     } else if (inDisplayName && curChannelId != null) {
-                        names[curChannelId!!] = txt
+                        // 同一频道可能有多个 display-name：保留第一个作为显示名，
+                        // 其余全部登记为别名，避免互相覆盖导致匹配失败
+                        // 注意：不能用 Map.putIfAbsent（API 24+），minSdk 23 会 NoSuchMethodError
+                        if (!names.containsKey(curChannelId!!)) names[curChannelId!!] = txt
                         alias[normalize(txt)] = curChannelId!!
                     } else if (inTitle) {
                         curTitle = txt
@@ -260,8 +295,10 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
         val zone = cleaned.substringAfter(' ', "").trim()
         return runCatching {
             val fmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
-            if (zone.matches(Regex("""[+-]\d{4}"""))) {
-                fmt.timeZone = TimeZone.getTimeZone("GMT$zone")
+            // XMLTV 的时区有 +0800 和 +08:00 两种写法
+            val zoneClean = zone.replace(":", "")
+            if (zoneClean.matches(Regex("""[+-]\d{4}"""))) {
+                fmt.timeZone = TimeZone.getTimeZone("GMT$zoneClean")
             }
             fmt.parse(core)?.time
         }.getOrNull()
@@ -295,17 +332,17 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
         return null
     }
 
-    /** 当前节目与下一个节目 */
+    /** 当前节目与下一个节目；当前节目严格按 start <= now < stop 判定 */
     fun nowNext(channel: Channel): Pair<Program?, Program?> {
         val list = programsFor(channel)
         if (list.isEmpty()) return null to null
         val now = System.currentTimeMillis()
-        val idx = list.indexOfFirst { it.stop > now && it.start <= now }
-            .let { if (it < 0) list.indexOfFirst { it.start > now } else it }
-        if (idx < 0) return null to null
-        val cur = list.getOrNull(idx)
-        val next = list.getOrNull(idx + 1)
-        return cur to next
+        val idx = list.indexOfFirst { it.start <= now && now < it.stop }
+        if (idx < 0) {
+            // 节目之间的空档：只返回下一个，不要把未来节目当成“正在播出”
+            return null to list.firstOrNull { it.start > now }
+        }
+        return list[idx] to list.getOrNull(idx + 1)
     }
 
     fun programsForDay(channel: Channel, dayOffset: Int): List<Program> {
@@ -353,5 +390,7 @@ class EpgRepository(private val context: Context, private val prefs: Prefs) {
 
     companion object {
         private const val STALE_MS = 6 * 3600_000L
+        /** 节目单解压后的读取上限，防止异常大文件或压缩炸弹把内存打满 */
+        private const val MAX_EPG_BYTES = 16 * 1024 * 1024L
     }
 }

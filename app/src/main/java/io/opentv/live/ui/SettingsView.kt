@@ -130,8 +130,8 @@ class SettingsView(context: Context) : LinearLayout(context) {
         }
         switchRow("频道网格视图", "关闭后使用单列列表", prefs.gridMode) { checked ->
             prefs.gridMode = checked
+            // 频道页需要重建布局，但设置页本身不重建，避免焦点丢失
             onChanged?.invoke()
-            refresh()
         }
         row("管理播放源", "${repo.sources.size} 个源") { onOpenSources?.invoke() }
 
@@ -150,7 +150,6 @@ class SettingsView(context: Context) : LinearLayout(context) {
         }
         switchRow("下一频道预热", "提前缓冲下一台，关闭可减少流量", prefs.preloadNext) { checked ->
             prefs.preloadNext = checked
-            refresh()
         }
         row("默认 UA / Referer", if (prefs.defaultReferer.isNotBlank()) "已自定义" else "默认") { showUaDialog() }
 
@@ -235,6 +234,17 @@ class SettingsView(context: Context) : LinearLayout(context) {
     private fun switchRow(title: String, subtitle: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
         val card = currentCard()
         if (card.childCount > 0) card.addView(divider())
+        var isOn = checked
+        val stateText = TextView(context).apply {
+            text = if (isOn) "已开启" else "已关闭"
+            textSize = 12f
+            setTextColor(
+                ContextCompat.getColor(
+                    context,
+                    if (isOn) R.color.accent else R.color.text_disabled
+                )
+            )
+        }
         val v = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -243,7 +253,18 @@ class SettingsView(context: Context) : LinearLayout(context) {
             layoutParams = LayoutParams(-1, Ui.dpi(context, 52f))
             isFocusable = true
             isClickable = true
-            setOnClickListener { onToggle(!checked) }
+            setOnClickListener {
+                isOn = !isOn
+                // 只更新本行文字，不重建整页，焦点不会丢
+                stateText.text = if (isOn) "已开启" else "已关闭"
+                stateText.setTextColor(
+                    ContextCompat.getColor(
+                        context,
+                        if (isOn) R.color.accent else R.color.text_disabled
+                    )
+                )
+                onToggle(isOn)
+            }
         }
         v.addView(iconCircle())
         val texts = LinearLayout(context).apply {
@@ -262,16 +283,7 @@ class SettingsView(context: Context) : LinearLayout(context) {
             setPadding(0, Ui.dpi(context, 2f), 0, 0)
         })
         v.addView(texts)
-        v.addView(TextView(context).apply {
-            text = if (checked) "已开启" else "已关闭"
-            textSize = 12f
-            setTextColor(
-                ContextCompat.getColor(
-                    context,
-                    if (checked) R.color.accent else R.color.text_disabled
-                )
-            )
-        })
+        v.addView(stateText)
         card.addView(v)
     }
 
@@ -294,8 +306,8 @@ class SettingsView(context: Context) : LinearLayout(context) {
 
     private fun applyFilterAndNotify() {
         App.get().channels.reloadFilters()
+        // 只刷新频道页，设置页保持不动
         onChanged?.invoke()
-        refresh()
     }
 
     private fun showEpgDialog() {

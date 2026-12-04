@@ -7,7 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.widget.ImageView
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -19,6 +21,8 @@ import java.util.concurrent.Executors
 object LogoLoader {
 
     private const val MAX_WIDTH = 420
+    /** 单张台标最大 2MB，超过直接放弃 */
+    private const val MAX_LOGO_BYTES = 2 * 1024 * 1024
     private const val DISK_DIR = "logos"
 
     private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
@@ -89,11 +93,29 @@ object LogoLoader {
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) FreeTV/1.0")
         }
         try {
-            conn.inputStream.use { decode(it.readBytes()) }
+            conn.inputStream.use { stream ->
+                val bytes = readLimited(stream, MAX_LOGO_BYTES)
+                bytes?.let { decode(it) }
+            }
         } finally {
             conn.disconnect()
         }
     }.getOrNull()
+
+    /** 有上限地读取图片，超过上限直接放弃，避免异常台标打满内存 */
+    private fun readLimited(input: InputStream, max: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > max) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     private fun decode(bytes: ByteArray): Bitmap? {
         if (bytes.isEmpty()) return null

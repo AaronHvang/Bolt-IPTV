@@ -31,7 +31,6 @@ data class Source(
     /** 自定义请求头，每行 "Key: Value" */
     val headers: String = "",
     val enabled: Boolean = true,
-    val autoUpdate: Boolean = true,
     val channelCount: Int = 0,
     val lastUpdate: Long = 0L,
     val lastError: String = ""

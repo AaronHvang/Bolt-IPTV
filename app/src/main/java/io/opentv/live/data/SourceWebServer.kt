@@ -8,6 +8,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
@@ -23,6 +24,9 @@ class SourceWebServer(
 
     private var serverSocket: ServerSocket? = null
 
+    /** 本次会话的随机令牌：只有扫码拿到的地址才带，防止局域网任意设备改源 */
+    private var token: String = ""
+
     var port: Int = 0
         private set
 
@@ -32,12 +36,20 @@ class SourceWebServer(
 
     val address: String get() = addresses.first()
 
+    /** 带令牌的访问地址，仅用于生成二维码 */
+    val qrUrl: String get() = "$address/?t=$token"
+
+    /** 所有可用访问地址（含令牌），供扫码失败时手动尝试 */
+    val accessUrls: List<String>
+        get() = addresses.map { "$it/?t=$token" }
+
     fun start(): Boolean {
         if (serverSocket != null) return true
         return try {
             val ss = ServerSocket(0)
             serverSocket = ss
             port = ss.localPort
+            token = UUID.randomUUID().toString().replace("-", "").take(16)
             thread(isDaemon = true, name = "SourceWebServer") {
                 while (true) {
                     val socket = try {
@@ -88,6 +100,14 @@ class SourceWebServer(
         if (parts.size < 2) return
         val method = parts[0].uppercase()
         val path = parts[1].substringBefore('?')
+
+        // 所有请求都要带扫码地址里的令牌；直接访问 http://ip:port 拿不到令牌
+        val query = parts[1].substringAfter('?', "")
+        val given = query.split('&').firstOrNull { it.startsWith("t=") }?.substring(2)
+        if (token.isNotBlank() && given != token) {
+            respond(socket, "<h3>403</h3><p>请重新在电视上打开「扫码添加」，用二维码进入。</p>", status = "403 Forbidden")
+            return
+        }
 
         when {
             method == "GET" && (path == "/" || path == "/index.html") -> respond(socket, PAGE)
@@ -273,6 +293,9 @@ document.getElementById('f').addEventListener('submit',function(e){
     alert('请填写订阅地址，或选择一个 m3u / txt 文件');
   }
 });
+// 把扫码地址里的令牌带到提交地址上，服务端会校验
+var tk=(location.search.match(/[?&]t=([^&]+)/)||[])[1]||'';
+if(tk) document.getElementById('f').action='/add?t='+tk;
 </script>
 </body>
 </html>

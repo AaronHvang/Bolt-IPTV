@@ -34,11 +34,6 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("keep_last_frame", true)
         set(value) = sp.edit().putBoolean("keep_last_frame", value).apply()
 
-    /** 硬解优先，失败回落软解 */
-    var hardwareFirst: Boolean
-        get() = sp.getBoolean("hw_first", true)
-        set(value) = sp.edit().putBoolean("hw_first", value).apply()
-
     /** 播放稳定后预热下一个频道，关闭可减少后台流量和解码开销 */
     var preloadNext: Boolean
         get() = sp.getBoolean("preload_next", true)
@@ -48,11 +43,6 @@ class Prefs(context: Context) {
     var gridMode: Boolean
         get() = sp.getBoolean("grid_mode", true)
         set(value) = sp.edit().putBoolean("grid_mode", value).apply()
-
-    /** 上次选中的分组（空串表示"全部"） */
-    var selectedGroup: String
-        get() = sp.getString("selected_group", "") ?: ""
-        set(value) = sp.edit().putString("selected_group", value).apply()
 
     /** 上次播放的频道 */
     var lastChannelId: String

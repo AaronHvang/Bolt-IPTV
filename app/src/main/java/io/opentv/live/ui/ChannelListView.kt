@@ -222,7 +222,8 @@ class ChannelListView(context: Context) : LinearLayout(context) {
         super.onDetachedFromWindow()
     }
 
-    private fun focusFirstChannel(retry: Int = 3) {        val lm = channelList.layoutManager as? LinearLayoutManager ?: return
+    private fun focusFirstChannel(retry: Int = 3) {
+        val lm = channelList.layoutManager as? LinearLayoutManager ?: return
         lm.scrollToPosition(0)
         channelList.post {
             val target = lm.findViewByPosition(0) ?: channelList.getChildAt(0)
